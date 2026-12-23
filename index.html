@@ -254,7 +254,6 @@
       text-shadow: 0 2px 12px rgba(0, 0, 0, 0.9);
     }
 
-    /* Tombol Fullscreen di layar LCD (otomatis hilang saat sudah fullscreen) */
     #lcd-fs-btn {
       position: fixed;
       bottom: 20px;
@@ -269,17 +268,11 @@
       backdrop-filter: blur(6px);
       transition: opacity 0.2s;
     }
-    #lcd-fs-btn:hover {
-      background: rgba(59, 130, 246, 0.9);
-    }
+    #lcd-fs-btn:hover { background: rgba(59, 130, 246, 0.9); }
     #lcd-view:fullscreen #lcd-fs-btn,
-    #lcd-view:-webkit-full-screen #lcd-fs-btn {
-      display: none;
-    }
+    #lcd-view:-webkit-full-screen #lcd-fs-btn { display: none; }
     #lcd-view:fullscreen,
-    #lcd-view:-webkit-full-screen {
-      cursor: none;
-    }
+    #lcd-view:-webkit-full-screen { cursor: none; }
   </style>
 </head>
 <body>
@@ -293,7 +286,6 @@
       </div>
       <div class="btn-row">
         <button onclick="openLCD()">Buka Layar LCD</button>
-        <button class="secondary" onclick="toggleLCDFullscreen()">Full Screen LCD</button>
         <button class="secondary" onclick="showLogo()">Logo GPdI</button>
         <button class="danger" onclick="blankScreen()">Blank (Hitam)</button>
       </div>
@@ -458,12 +450,9 @@
           queue: state.queue,
           theme: state.theme
         }));
-      } catch {
-        // Tetap terkirim ke LCD via BroadcastChannel meski melebihi kuota localStorage
-      }
+      } catch {}
     }
 
-    // ================= FULLSCREEN HANDLER =================
     function requestLCDFullscreen() {
       const el = document.getElementById('lcd-view');
       const isFull = document.fullscreenElement || document.webkitFullscreenElement;
@@ -473,19 +462,6 @@
       } else {
         if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
         else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
-      }
-    }
-
-    function toggleLCDFullscreen() {
-      if (lcdWindow && !lcdWindow.closed) {
-        lcdWindow.focus();
-        try {
-          lcdWindow.requestLCDFullscreen();
-        } catch {
-          channel.postMessage({ type: 'FULLSCREEN' });
-        }
-      } else {
-        openLCD(true);
       }
     }
 
@@ -566,7 +542,6 @@
       renderQueue();
     }
 
-    // ================= OPERATOR ACTIONS =================
     function applyThemeToPreview() {
       const box = document.getElementById('preview-box');
       const overlay = document.getElementById('preview-overlay');
@@ -642,7 +617,6 @@
       channel.postMessage({ type: 'THEME', theme: state.theme });
     }
 
-    // Logo GPdI otomatis dari kode
     const FILE_LOGO = 'logo-GPdI.png';
 
     function pasangLogo(src) {
@@ -658,10 +632,20 @@
 
     const cekLogo = new Image();
     cekLogo.onload = () => pasangLogo(FILE_LOGO);
-    cekLogo.onerror = () => pasangLogo('');
-    cekLogo.src = FILE_LOGO;
+    cekLogo.onerror = () => {
+      console.warn('Logo tidak ditemukan di:', new URL(FILE_LOGO, window.location.href).href);
+      pasangLogo(state.theme.logoImage || '');
+    };
+    cekLogo.src = FILE_LOGO + '?v=' + Date.now();
 
-    // Upload Background
+    document.getElementById('logo-upload').addEventListener('change', function(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (evt) => pasangLogo(evt.target.result);
+      reader.readAsDataURL(file);
+    });
+
     document.getElementById('bg-upload').addEventListener('change', function(e) {
       const file = e.target.files[0];
       if (!file) return;
@@ -687,15 +671,10 @@
       reader.readAsDataURL(file);
     });
 
-    function openLCD(autoFull = false) {
+    function openLCD() {
       const url = window.location.href.split('#')[0] + '#lcd';
       lcdWindow = window.open(url, 'GPdI_LCD', 'width=1280,height=720');
-      setTimeout(() => {
-        channel.postMessage({ type: 'THEME', theme: state.theme });
-        if (autoFull && lcdWindow && !lcdWindow.closed) {
-          try { lcdWindow.requestLCDFullscreen(); } catch {}
-        }
-      }, 350);
+      setTimeout(() => channel.postMessage({ type: 'THEME', theme: state.theme }), 350);
     }
 
     function sendToLCD(payload) {
@@ -832,7 +811,14 @@
       else if (e.key === 'ArrowLeft') prevItem();
       else if (e.key.toLowerCase() === 'b') blankScreen();
       else if (e.key.toLowerCase() === 'l') showLogo();
-      else if (e.key.toLowerCase() === 'f') toggleLCDFullscreen();
+      else if (e.key.toLowerCase() === 'f') {
+        if (lcdWindow && !lcdWindow.closed) {
+          lcdWindow.focus();
+          channel.postMessage({ type: 'FULLSCREEN' });
+        } else {
+          openLCD();
+        }
+      }
     });
   </script>
 </body>
