@@ -191,6 +191,7 @@
       align-items: center;
       text-align: center;
       overflow: hidden;
+      user-select: none;
     }
     #lcd-overlay {
       position: absolute;
@@ -252,6 +253,33 @@
       color: #60a5fa;
       text-shadow: 0 2px 12px rgba(0, 0, 0, 0.9);
     }
+
+    /* Tombol Fullscreen di layar LCD (otomatis hilang saat sudah fullscreen) */
+    #lcd-fs-btn {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      z-index: 10;
+      background: rgba(15, 23, 42, 0.75);
+      color: #f1f5f9;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      padding: 10px 16px;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      backdrop-filter: blur(6px);
+      transition: opacity 0.2s;
+    }
+    #lcd-fs-btn:hover {
+      background: rgba(59, 130, 246, 0.9);
+    }
+    #lcd-view:fullscreen #lcd-fs-btn,
+    #lcd-view:-webkit-full-screen #lcd-fs-btn {
+      display: none;
+    }
+    #lcd-view:fullscreen,
+    #lcd-view:-webkit-full-screen {
+      cursor: none;
+    }
   </style>
 </head>
 <body>
@@ -265,6 +293,7 @@
       </div>
       <div class="btn-row">
         <button onclick="openLCD()">Buka Layar LCD</button>
+        <button class="secondary" onclick="toggleLCDFullscreen()">Full Screen LCD</button>
         <button class="secondary" onclick="showLogo()">Logo GPdI</button>
         <button class="danger" onclick="blankScreen()">Blank (Hitam)</button>
       </div>
@@ -369,13 +398,13 @@
       </div>
 
       <div class="shortcut-hint">
-        Shortcut Keyboard: <kbd>&larr;</kbd> Prev | <kbd>&rarr;</kbd> Next | <kbd>B</kbd> Blank | <kbd>L</kbd> Logo GPdI
+        Shortcut Keyboard: <kbd>&larr;</kbd> Prev | <kbd>&rarr;</kbd> Next | <kbd>B</kbd> Blank | <kbd>L</kbd> Logo | <kbd>F</kbd> Full Screen LCD
       </div>
     </div>
   </div>
 
   <!-- TAMPILAN LAYAR LCD / PROYEKTOR -->
-  <div id="lcd-view">
+  <div id="lcd-view" ondblclick="requestLCDFullscreen()">
     <div id="lcd-overlay"></div>
     <div id="lcd-content">
       <div id="lcd-ref"></div>
@@ -386,12 +415,14 @@
         <div id="lcd-logo-sub">Gereja Pantekosta di Indonesia</div>
       </div>
     </div>
+    <button id="lcd-fs-btn" onclick="requestLCDFullscreen()">&#x26F6; Full Screen (F)</button>
   </div>
 
   <script>
     const channel = new BroadcastChannel('gpdi_alkitab_lcd');
     const STORAGE_KEY = 'gpdi_alkitab_state_v2';
     const isLCD = window.location.hash === '#lcd';
+    let lcdWindow = null;
 
     const defaultTheme = {
       bgColor: '#000000',
@@ -429,6 +460,32 @@
         }));
       } catch {
         // Tetap terkirim ke LCD via BroadcastChannel meski melebihi kuota localStorage
+      }
+    }
+
+    // ================= FULLSCREEN HANDLER =================
+    function requestLCDFullscreen() {
+      const el = document.getElementById('lcd-view');
+      const isFull = document.fullscreenElement || document.webkitFullscreenElement;
+      if (!isFull) {
+        if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+        else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+      } else {
+        if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      }
+    }
+
+    function toggleLCDFullscreen() {
+      if (lcdWindow && !lcdWindow.closed) {
+        lcdWindow.focus();
+        try {
+          lcdWindow.requestLCDFullscreen();
+        } catch {
+          channel.postMessage({ type: 'FULLSCREEN' });
+        }
+      } else {
+        openLCD(true);
       }
     }
 
@@ -490,6 +547,8 @@
         } else if (data.type === 'THEME') {
           state.theme = { ...state.theme, ...data.theme };
           applyThemeToLCD(state.theme);
+        } else if (data.type === 'FULLSCREEN') {
+          requestLCDFullscreen();
         } else if (data.type === 'SYNC_REQ') {
           channel.postMessage({ type: 'THEME', theme: state.theme });
         }
@@ -583,8 +642,7 @@
       channel.postMessage({ type: 'THEME', theme: state.theme });
     }
 
-    // Upload Logo GPdI (pakai PNG agar transparansi terjaga)
-        // Logo GPdI otomatis dari kode
+    // Logo GPdI otomatis dari kode
     const FILE_LOGO = 'logo-gpdi.png';
 
     function pasangLogo(src) {
@@ -600,8 +658,9 @@
 
     const cekLogo = new Image();
     cekLogo.onload = () => pasangLogo(FILE_LOGO);
-    cekLogo.onerror = () => pasangLogo(''); // file tidak ada: tampil tulisan "GPdI"
+    cekLogo.onerror = () => pasangLogo('');
     cekLogo.src = FILE_LOGO;
+
     // Upload Background
     document.getElementById('bg-upload').addEventListener('change', function(e) {
       const file = e.target.files[0];
@@ -628,10 +687,15 @@
       reader.readAsDataURL(file);
     });
 
-    function openLCD() {
+    function openLCD(autoFull = false) {
       const url = window.location.href.split('#')[0] + '#lcd';
-      window.open(url, 'GPdI_LCD', 'width=1280,height=720');
-      setTimeout(() => channel.postMessage({ type: 'THEME', theme: state.theme }), 300);
+      lcdWindow = window.open(url, 'GPdI_LCD', 'width=1280,height=720');
+      setTimeout(() => {
+        channel.postMessage({ type: 'THEME', theme: state.theme });
+        if (autoFull && lcdWindow && !lcdWindow.closed) {
+          try { lcdWindow.requestLCDFullscreen(); } catch {}
+        }
+      }, 350);
     }
 
     function sendToLCD(payload) {
@@ -698,7 +762,7 @@
     function deleteQueueItem(idx, e) {
       e.stopPropagation();
       state.queue.splice(idx, 1);
-      if (currentIndex >= queue.length) currentIndex = queue.length - 1;
+      if (currentIndex >= state.queue.length) currentIndex = state.queue.length - 1;
       saveState();
       renderQueue();
     }
@@ -757,7 +821,10 @@
     });
 
     window.addEventListener('keydown', (e) => {
-      if (isLCD) return;
+      if (isLCD) {
+        if (e.key.toLowerCase() === 'f') requestLCDFullscreen();
+        return;
+      }
       const tag = document.activeElement.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
@@ -765,6 +832,7 @@
       else if (e.key === 'ArrowLeft') prevItem();
       else if (e.key.toLowerCase() === 'b') blankScreen();
       else if (e.key.toLowerCase() === 'l') showLogo();
+      else if (e.key.toLowerCase() === 'f') toggleLCDFullscreen();
     });
   </script>
 </body>
