@@ -32,8 +32,14 @@ const BOOK_MAP = {
   yudas: 'JUD', wahyu: 'REV'
 };
 
+const CATALOG_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+let catalogCache = {
+  expiresAt: 0,
+  indoId: null,
+  fallbackId: null
+};
+
 function parseRef(raw) {
-  // Terima spasi fleksibel, contoh: "mazmur 10 : 5 - 10", "Yohanes 3:16", "Mazmur 23"
   const clean = raw.trim().replace(/\s+/g, ' ');
   const m = clean.match(/^(.+?)\s+(\d+)(?:\s*:\s*(\d+)(?:\s*-\s*(\d+))?)?$/i);
   if (!m) return null;
@@ -106,27 +112,84 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
   }
 }
 
-async function resolveTranslation(baseUrl, preferred) {
-  if (preferred) return preferred;
+function isIndonesianTranslation(t) {
+  const fields = [
+    t?.language,
+    t?.languageName,
+    t?.name,
+    t?.englishName,
+    t?.shortName,
+    t?.id
+  ]
+    .filter(Boolean)
+    .map((v) => String(v).toLowerCase());
+
+  const joined = fields.join(' ');
+  return (
+    fields.some((f) => f === 'ind' || f === 'id' || f.startsWith('ind-') || f.startsWith('id-')) ||
+    joined.includes('indonesian') ||
+    joined.includes('indonesia') ||
+    joined.includes('bahasa indonesia')
+  );
+}
+
+async function resolveTranslation(baseUrl, preferred, requireIndo = false) {
+  if (preferred) {
+    return {
+      id: preferred,
+      isIndo: isIndonesianTranslation({ id: preferred }),
+      source: 'preferred'
+    };
+  }
+
+  const now = Date.now();
+  if (catalogCache.expiresAt > now) {
+    if (catalogCache.indoId) {
+      return { id: catalogCache.indoId, isIndo: true, source: 'catalog-cache' };
+    }
+    if (!requireIndo && catalogCache.fallbackId) {
+      return { id: catalogCache.fallbackId, isIndo: false, source: 'catalog-fallback-cache' };
+    }
+  }
 
   try {
-    const res = await fetchWithTimeout(`${baseUrl}/available_translations.json`, {
-      headers: { Accept: 'application/json' }
-    }, 6000);
+    const res = await fetchWithTimeout(
+      `${baseUrl}/available_translations.json`,
+      { headers: { Accept: 'application/json' } },
+      6000
+    );
 
-    if (!res.ok) return 'IND';
+    if (!res.ok) {
+      return requireIndo
+        ? { id: null, isIndo: false, source: 'catalog-error' }
+        : { id: 'IND', isIndo: false, source: 'default-fallback' };
+    }
+
     const data = await res.json().catch(() => ({}));
     const list = Array.isArray(data?.translations) ? data.translations : [];
 
-    const indo = list.find((t) => {
-      const lang = String(t?.language || '').toLowerCase();
-      const id = String(t?.id || '').toLowerCase();
-      return lang.startsWith('ind') || id.includes('ind') || id.includes('tb') || id.includes('ayt');
-    });
+    const indo = list.find(isIndonesianTranslation);
+    const fallback = list[0]?.id || null;
 
-    return indo?.id || list[0]?.id || 'IND';
+    catalogCache = {
+      expiresAt: now + CATALOG_CACHE_TTL_MS,
+      indoId: indo?.id || null,
+      fallbackId: fallback
+    };
+
+    if (indo?.id) {
+      return { id: indo.id, isIndo: true, source: 'catalog' };
+    }
+
+    if (requireIndo) {
+      return { id: null, isIndo: false, source: 'no-indo-in-catalog' };
+    }
+
+    return { id: fallback || 'IND', isIndo: false, source: 'catalog-fallback' };
   } catch {
-    return 'IND';
+    return requireIndo
+      ? { id: null, isIndo: false, source: 'catalog-timeout' }
+      : { id: 'IND', isIndo: false, source: 'catch-fallback' };
   }
 }
 
@@ -148,9 +211,18 @@ export default async function handler(req, res) {
 
   const baseUrl = (process.env.BIBLE_API_URL || 'https://bible.helloao.org/api').replace(/\/+$/, '');
   const envTranslation = String(process.env.BIBLE_TRANSLATION || req.query.translation || '').trim();
+  const requireIndo = String(process.env.BIBLE_REQUIRE_INDO || '').toLowerCase() === 'true';
 
   try {
-    const translation = await resolveTranslation(baseUrl, envTranslation);
+    const resolved = await resolveTranslation(baseUrl, envTranslation, requireIndo);
+    if (!resolved.id) {
+      return res.status(404).json({
+        error: 'Terjemahan Bahasa Indonesia tidak tersedia di API ini.',
+        source: resolved.source
+      });
+    }
+
+    const translation = resolved.id;
     const simpleUrl = `${baseUrl}/${encodeURIComponent(translation)}/${encodeURIComponent(parsed.code)}/${parsed.chapter}.simple.json`;
     const standardUrl = `${baseUrl}/${encodeURIComponent(translation)}/${encodeURIComponent(parsed.code)}/${parsed.chapter}.json`;
 
@@ -192,8 +264,10 @@ export default async function handler(req, res) {
     return res.status(200).json({
       ref: displayRef,
       translation,
+      isIndo: resolved.isIndo,
+      source: resolved.source,
       text: combinedText,
-      verses // Array per ayat untuk antrean Next / Prev
+      verses
     });
   } catch (err) {
     const isTimeout = err?.name === 'AbortError';
