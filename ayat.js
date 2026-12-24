@@ -1,35 +1,35 @@
-// api/ayat.js (Vercel Serverless Function)
+// api/ayat.js (Vercel Serverless Function - Free Use Bible API)
 const BOOK_MAP = {
-  kejadian: 'Kej', kej: 'Kej',
-  keluaran: 'Kel', kel: 'Kel',
-  imamat: 'Ima', ima: 'Ima',
-  bilangan: 'Bil', bil: 'Bil',
-  ulangan: 'Ula', ula: 'Ula',
-  yosua: 'Yos', yos: 'Yos',
-  'hakim-hakim': 'Hak', hak: 'Hak',
-  rut: 'Rut',
-  '1 samuel': '1Sa', '2 samuel': '2Sa',
-  '1 raja-raja': '1Ra', '2 raja-raja': '2Ra',
-  '1 tawarikh': '1Ta', '2 tawarikh': '2Ta',
-  ezra: 'Ezr', nehemia: 'Neh', ester: 'Est', ayub: 'Ayb',
-  mazmur: 'Mzm', mzm: 'Mzm', amsal: 'Ams', pengkhotbah: 'Pkh',
-  'kidung agung': 'Kid', yesaya: 'Yes', yeremia: 'Yer', ratapan: 'Rat',
-  yehezkiel: 'Yeh', daniel: 'Dan', hosea: 'Hos', yoel: 'Yoe',
-  amos: 'Amo', obaja: 'Oba', yunus: 'Yun', mikha: 'Mik',
-  nahum: 'Nah', habakuk: 'Hab', zefanya: 'Zef', hagai: 'Hag',
-  zakharia: 'Zak', maleakhi: 'Mal',
-  matius: 'Mat', mat: 'Mat', markus: 'Mrk', mrk: 'Mrk',
-  lukas: 'Luk', luk: 'Luk', yohanes: 'Yoh', yoh: 'Yoh',
-  'kisah para rasul': 'Kis', kis: 'Kis',
-  roma: 'Rom', rom: 'Rom',
-  '1 korintus': '1Ko', '2 korintus': '2Ko',
-  galatia: 'Gal', efesus: 'Efe', filipi: 'Fli', fli: 'Fli',
-  kolose: 'Kol', '1 tesalonika': '1Te', '2 tesalonika': '2Te',
-  '1 timotius': '1Ti', '2 timotius': '2Ti', titus: 'Tit', filemon: 'Flm',
-  ibrani: 'Ibr', yakobus: 'Yak',
-  '1 petrus': '1Pe', '2 petrus': '2Pe',
-  '1 yohanes': '1Yo', '2 yohanes': '2Yo', '3 yohanes': '3Yo',
-  yudas: 'Yud', wahyu: 'Why'
+  kejadian: 'GEN', kej: 'GEN',
+  keluaran: 'EXO', kel: 'EXO',
+  imamat: 'LEV', ima: 'LEV',
+  bilangan: 'NUM', bil: 'NUM',
+  ulangan: 'DEU', ula: 'DEU',
+  yosua: 'JOS', yos: 'JOS',
+  'hakim-hakim': 'JDG', hakim: 'JDG', hak: 'JDG',
+  rut: 'RUT',
+  '1 samuel': '1SA', '2 samuel': '2SA',
+  '1 raja-raja': '1KI', '2 raja-raja': '2KI',
+  '1 tawarikh': '1CH', '2 tawarikh': '2CH',
+  ezra: 'EZR', nehemia: 'NEH', ester: 'EST', ayub: 'JOB',
+  mazmur: 'PSA', mzm: 'PSA', amsal: 'PRO', pengkhotbah: 'ECC',
+  'kidung agung': 'SNG', yesaya: 'ISA', yeremia: 'JER', ratapan: 'LAM',
+  yehezkiel: 'EZK', daniel: 'DAN', hosea: 'HOS', yoel: 'JOL',
+  amos: 'AMO', obaja: 'OBA', yunus: 'JON', mikha: 'MIC',
+  nahum: 'NAM', habakuk: 'HAB', zefanya: 'ZEP', hagai: 'HAG',
+  zakharia: 'ZEC', maleakhi: 'MAL',
+  matius: 'MAT', mat: 'MAT', markus: 'MRK', mrk: 'MRK',
+  lukas: 'LUK', luk: 'LUK', yohanes: 'JHN', yoh: 'JHN',
+  'kisah para rasul': 'ACT', kisah: 'ACT', kis: 'ACT',
+  roma: 'ROM', rom: 'ROM',
+  '1 korintus': '1CO', '2 korintus': '2CO',
+  galatia: 'GAL', efesus: 'EPH', filipi: 'PHP', fli: 'PHP',
+  kolose: 'COL', '1 tesalonika': '1TH', '2 tesalonika': '2TH',
+  '1 timotius': '1TI', '2 timotius': '2TI', titus: 'TIT', filemon: 'PHM',
+  ibrani: 'HEB', yakobus: 'JAS',
+  '1 petrus': '1PE', '2 petrus': '2PE',
+  '1 yohanes': '1JN', '2 yohanes': '2JN', '3 yohanes': '3JN',
+  yudas: 'JUD', wahyu: 'REV'
 };
 
 function parseRef(raw) {
@@ -38,42 +38,76 @@ function parseRef(raw) {
   if (!m) return null;
 
   const bookKey = m[1].toLowerCase().replace(/\./g, '');
-  const abbr = BOOK_MAP[bookKey] || m[1];
-  return { abbr, chapter: m[2], verseSpec: m[3] || null };
+  const code = BOOK_MAP[bookKey] || m[1].toUpperCase();
+  return { code, chapter: m[2], verseSpec: m[3] || null };
 }
 
-function normalizeText(payload, verseSpec) {
-  const list = Array.isArray(payload?.data)
-    ? payload.data
-    : Array.isArray(payload?.verses)
-      ? payload.verses
-      : [];
+function inVerseRange(verseNum, verseSpec) {
+  if (!verseSpec) return true;
+  const n = Number(verseNum);
+  if (!Number.isFinite(n)) return false;
 
-  if (list.length) {
-    let filtered = list;
-    if (verseSpec && verseSpec.includes('-')) {
-      const [start, end] = verseSpec.split('-').map(Number);
-      filtered = list.filter((v) => {
-        const n = Number(v.verse ?? v.ayat ?? v.number);
-        return Number.isFinite(n) && n >= start && n <= end;
-      });
-    }
-    return filtered
-      .map((v) => {
-        const n = v.verse ?? v.ayat ?? v.number ?? '';
-        const t = v.text ?? v.content ?? '';
-        return n ? `${n} ${t}` : t;
-      })
-      .join(' ')
+  if (verseSpec.includes('-')) {
+    const [start, end] = verseSpec.split('-').map(Number);
+    return n >= start && n <= end;
+  }
+  return n === Number(verseSpec);
+}
+
+function extractPieces(items) {
+  if (!Array.isArray(items)) return '';
+  return items
+    .map((item) => {
+      if (typeof item === 'string') return item;
+      if (item && typeof item.text === 'string') return item.text;
+      if (Array.isArray(item?.content)) return extractPieces(item.content);
+      return '';
+    })
+    .join('');
+}
+
+function normalizeChapter(json, verseSpec) {
+  const content = json?.chapter?.content;
+  if (!Array.isArray(content)) return '';
+
+  const verses = [];
+  for (const item of content) {
+    if (item?.type !== 'verse') continue;
+    const verseNum = item.number ?? item.verse;
+    if (!inVerseRange(verseNum, verseSpec)) continue;
+
+    const text = (
+      typeof item.text === 'string'
+        ? item.text
+        : extractPieces(item.content)
+    )
+      .replace(/\s+/g, ' ')
       .trim();
+
+    if (text) verses.push(`${verseNum} ${text}`);
   }
 
-  return (
-    payload?.data?.text ||
-    payload?.text ||
-    payload?.content ||
-    ''
-  ).trim();
+  return verses.join(' ').trim();
+}
+
+async function resolveTranslation(baseUrl, preferred) {
+  if (preferred) return preferred;
+
+  const res = await fetch(`${baseUrl}/available_translations.json`, {
+    headers: { Accept: 'application/json' }
+  });
+  if (!res.ok) return 'IND';
+
+  const data = await res.json().catch(() => ({}));
+  const list = Array.isArray(data?.translations) ? data.translations : [];
+
+  const indo = list.find((t) => {
+    const lang = String(t?.language || '').toLowerCase();
+    const id = String(t?.id || '').toLowerCase();
+    return lang.startsWith('ind') || id.includes('ind') || id.includes('tb') || id.includes('ayt');
+  });
+
+  return indo?.id || list[0]?.id || 'IND';
 }
 
 export default async function handler(req, res) {
@@ -82,40 +116,42 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Parameter ref wajib diisi. Contoh: Yohanes 3:16' });
   }
 
-  const apiKey = process.env.BIBLE_API_KEY;
-  const baseUrl = (process.env.BIBLE_API_URL || 'https://use.apiindonesia.id/api/v1/alkitab').replace(/\/+$/, '');
-
-  if (!apiKey) {
-    return res.status(501).json({ error: 'BIBLE_API_KEY belum diset di Environment Variables Vercel.' });
-  }
-
   const parsed = parseRef(ref);
   if (!parsed) {
     return res.status(400).json({ error: 'Format referensi tidak dikenali. Pakai format seperti: Yohanes 3:16' });
   }
 
-  const isSingleVerse = parsed.verseSpec && !parsed.verseSpec.includes('-');
-  const endpoint = isSingleVerse
-    ? `${baseUrl}/verse/${encodeURIComponent(parsed.abbr)}/${parsed.chapter}/${parsed.verseSpec}`
-    : `${baseUrl}/passage/${encodeURIComponent(parsed.abbr)}/${parsed.chapter}`;
+  const baseUrl = (process.env.BIBLE_API_URL || 'https://bible.helloao.org/api').replace(/\/+$/, '');
+  const envTranslation = (process.env.BIBLE_TRANSLATION || req.query.translation || '').trim();
 
   try {
-    const upstream = await fetch(endpoint, {
-      headers: { 'x-api-key': apiKey, Accept: 'application/json' }
-    });
+    const translation = await resolveTranslation(baseUrl, envTranslation);
+    const simpleUrl = `${baseUrl}/${encodeURIComponent(translation)}/${encodeURIComponent(parsed.code)}/${parsed.chapter}.simple.json`;
+    const standardUrl = `${baseUrl}/${encodeURIComponent(translation)}/${encodeURIComponent(parsed.code)}/${parsed.chapter}.json`;
+
+    let upstream = await fetch(simpleUrl, { headers: { Accept: 'application/json' } });
+    if (!upstream.ok && upstream.status === 404) {
+      upstream = await fetch(standardUrl, { headers: { Accept: 'application/json' } });
+    }
 
     const json = await upstream.json().catch(() => ({}));
     if (!upstream.ok) {
-      return res.status(upstream.status).json({ error: json.message || json.error || 'Gagal ambil ayat dari API.' });
+      return res.status(upstream.status).json({
+        error: json?.error || json?.message || 'Gagal mengambil pasal dari Free Use Bible API.'
+      });
     }
 
-    const text = normalizeText(json, parsed.verseSpec);
+    const text = normalizeChapter(json, parsed.verseSpec);
     if (!text) {
-      return res.status(404).json({ error: 'Teks ayat kosong atau struktur JSON API berbeda.' });
+      return res.status(404).json({ error: 'Ayat tidak ditemukan atau struktur konten pasal berbeda.' });
     }
 
-    return res.status(200).json({ ref, text });
+    return res.status(200).json({
+      ref,
+      translation,
+      text
+    });
   } catch {
-    return res.status(502).json({ error: 'Koneksi ke server API Alkitab gagal.' });
+    return res.status(502).json({ error: 'Koneksi ke Free Use Bible API gagal.' });
   }
 }
