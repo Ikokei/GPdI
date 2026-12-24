@@ -32,12 +32,8 @@ const BOOK_MAP = {
   yudas: 'JUD', wahyu: 'REV'
 };
 
-const CATALOG_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-let catalogCache = {
-  expiresAt: 0,
-  indoId: null,
-  fallbackId: null
-};
+const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+let catalogCache = { expiresAt: 0, candidates: [] };
 
 function parseRef(raw) {
   const clean = raw.trim().replace(/\s+/g, ' ');
@@ -52,13 +48,7 @@ function parseRef(raw) {
   const startVerse = m[3] ? Number(m[3]) : null;
   const endVerse = m[4] ? Number(m[4]) : startVerse;
 
-  return {
-    bookRaw,
-    code,
-    chapter,
-    startVerse,
-    endVerse
-  };
+  return { bookRaw, code, chapter, startVerse, endVerse };
 }
 
 function extractPieces(items) {
@@ -112,84 +102,60 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
   }
 }
 
-function isIndonesianTranslation(t) {
-  const fields = [
-    t?.language,
-    t?.languageName,
-    t?.name,
-    t?.englishName,
-    t?.shortName,
-    t?.id
-  ]
+function isIndoEntry(t) {
+  const fields = [t?.language, t?.languageName, t?.name, t?.englishName, t?.shortName, t?.id]
     .filter(Boolean)
     .map((v) => String(v).toLowerCase());
-
   const joined = fields.join(' ');
   return (
     fields.some((f) => f === 'ind' || f === 'id' || f.startsWith('ind-') || f.startsWith('id-')) ||
     joined.includes('indonesian') ||
-    joined.includes('indonesia') ||
-    joined.includes('bahasa indonesia')
+    joined.includes('indonesia')
   );
 }
 
-async function resolveTranslation(baseUrl, preferred, requireIndo = false) {
-  if (preferred) {
-    return {
-      id: preferred,
-      isIndo: isIndonesianTranslation({ id: preferred }),
-      source: 'preferred'
-    };
-  }
-
+async function getCandidateTranslations(baseUrl, preferred) {
   const now = Date.now();
-  if (catalogCache.expiresAt > now) {
-    if (catalogCache.indoId) {
-      return { id: catalogCache.indoId, isIndo: true, source: 'catalog-cache' };
-    }
-    if (!requireIndo && catalogCache.fallbackId) {
-      return { id: catalogCache.fallbackId, isIndo: false, source: 'catalog-fallback-cache' };
+  let catalogIds = [];
+
+  if (catalogCache.expiresAt > now && catalogCache.candidates.length) {
+    catalogIds = catalogCache.candidates;
+  } else {
+    try {
+      const res = await fetchWithTimeout(`${baseUrl}/available_translations.json`, {
+        headers: { Accept: 'application/json' }
+      }, 6000);
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const list = Array.isArray(data?.translations) ? data.translations : [];
+        const indoIds = list.filter(isIndoEntry).map((t) => t?.id).filter(Boolean);
+        const firstId = list[0]?.id;
+        catalogIds = [...new Set([...indoIds, ...(firstId ? [firstId] : [])])];
+        catalogCache = { expiresAt: now + CACHE_TTL_MS, candidates: catalogIds };
+      }
+    } catch {
+      catalogIds = [];
     }
   }
 
-  try {
-    const res = await fetchWithTimeout(
-      `${baseUrl}/available_translations.json`,
-      { headers: { Accept: 'application/json' } },
-      6000
-    );
+  return [...new Set([...(preferred ? [preferred] : []), ...catalogIds, 'BSB'])];
+}
 
-    if (!res.ok) {
-      return requireIndo
-        ? { id: null, isIndo: false, source: 'catalog-error' }
-        : { id: 'IND', isIndo: false, source: 'default-fallback' };
+async function fetchChapterJson(baseUrl, translation, code, chapter) {
+  const simpleUrl = `${baseUrl}/${encodeURIComponent(translation)}/${encodeURIComponent(code)}/${chapter}.simple.json`;
+  const standardUrl = `${baseUrl}/${encodeURIComponent(translation)}/${encodeURIComponent(code)}/${chapter}.json`;
+
+  for (const url of [simpleUrl, standardUrl]) {
+    const upstream = await fetchWithTimeout(url, { headers: { Accept: 'application/json' } });
+    const rawText = await upstream.text();
+    try {
+      const json = JSON.parse(rawText);
+      return { ok: upstream.ok, status: upstream.status, url, json, rawText };
+    } catch {
+      if (url === standardUrl) {
+        return { ok: false, status: upstream.status, url, json: null, rawText };
+      }
     }
-
-    const data = await res.json().catch(() => ({}));
-    const list = Array.isArray(data?.translations) ? data.translations : [];
-
-    const indo = list.find(isIndonesianTranslation);
-    const fallback = list[0]?.id || null;
-
-    catalogCache = {
-      expiresAt: now + CATALOG_CACHE_TTL_MS,
-      indoId: indo?.id || null,
-      fallbackId: fallback
-    };
-
-    if (indo?.id) {
-      return { id: indo.id, isIndo: true, source: 'catalog' };
-    }
-
-    if (requireIndo) {
-      return { id: null, isIndo: false, source: 'no-indo-in-catalog' };
-    }
-
-    return { id: fallback || 'IND', isIndo: false, source: 'catalog-fallback' };
-  } catch {
-    return requireIndo
-      ? { id: null, isIndo: false, source: 'catalog-timeout' }
-      : { id: 'IND', isIndo: false, source: 'catch-fallback' };
   }
 }
 
@@ -210,65 +176,70 @@ export default async function handler(req, res) {
   }
 
   const baseUrl = (process.env.BIBLE_API_URL || 'https://bible.helloao.org/api').replace(/\/+$/, '');
-  const envTranslation = String(process.env.BIBLE_TRANSLATION || req.query.translation || '').trim();
-  const requireIndo = String(process.env.BIBLE_REQUIRE_INDO || '').toLowerCase() === 'true';
+  const preferred = String(process.env.BIBLE_TRANSLATION || req.query.translation || '').trim();
 
   try {
-    const resolved = await resolveTranslation(baseUrl, envTranslation, requireIndo);
-    if (!resolved.id) {
-      return res.status(404).json({
-        error: 'Terjemahan Bahasa Indonesia tidak tersedia di API ini.',
-        source: resolved.source
+    const candidates = await getCandidateTranslations(baseUrl, preferred);
+    let lastFailure = null;
+
+    for (const translation of candidates) {
+      const attempt = await fetchChapterJson(baseUrl, translation, parsed.code, parsed.chapter);
+      if (!attempt.json) {
+        lastFailure = {
+          status: 502,
+          body: {
+            error: 'Respons server API bukan JSON yang valid.',
+            translation,
+            upstreamStatus: attempt.status,
+            upstreamUrl: attempt.url,
+            preview: attempt.rawText.slice(0, 160)
+          }
+        };
+        continue;
+      }
+
+      if (!attempt.ok) {
+        lastFailure = {
+          status: attempt.status,
+          body: {
+            error: attempt.json?.error || attempt.json?.message || `API mengembalikan status ${attempt.status}.`,
+            translation
+          }
+        };
+        continue;
+      }
+
+      const verses = extractVerses(attempt.json, parsed);
+      if (!verses.length) {
+        lastFailure = {
+          status: 404,
+          body: {
+            error: `Ayat tidak ditemukan di pasal ${parsed.bookRaw} ${parsed.chapter}.`,
+            translation
+          }
+        };
+        continue;
+      }
+
+      const combinedText = verses.map((v) => `${v.verse} ${v.text}`).join(' ');
+      const displayRef = parsed.startVerse !== null
+        ? (parsed.startVerse === parsed.endVerse
+            ? `${parsed.bookRaw} ${parsed.chapter}:${parsed.startVerse}`
+            : `${parsed.bookRaw} ${parsed.chapter}:${Math.min(parsed.startVerse, parsed.endVerse)}-${Math.max(parsed.startVerse, parsed.endVerse)}`)
+        : `${parsed.bookRaw} ${parsed.chapter}`;
+
+      return res.status(200).json({
+        ref: displayRef,
+        translation,
+        isIndo: isIndoEntry({ id: translation }),
+        text: combinedText,
+        verses
       });
     }
 
-    const translation = resolved.id;
-    const simpleUrl = `${baseUrl}/${encodeURIComponent(translation)}/${encodeURIComponent(parsed.code)}/${parsed.chapter}.simple.json`;
-    const standardUrl = `${baseUrl}/${encodeURIComponent(translation)}/${encodeURIComponent(parsed.code)}/${parsed.chapter}.json`;
-
-    let upstream = await fetchWithTimeout(simpleUrl, { headers: { Accept: 'application/json' } });
-    if (!upstream.ok && upstream.status === 404) {
-      upstream = await fetchWithTimeout(standardUrl, { headers: { Accept: 'application/json' } });
-    }
-
-    const rawText = await upstream.text();
-    let json = {};
-    try {
-      json = JSON.parse(rawText);
-    } catch {
-      return res.status(502).json({
-        error: 'Respons server API bukan JSON yang valid.'
-      });
-    }
-
-    if (!upstream.ok) {
-      return res.status(upstream.status).json({
-        error: json?.error || json?.message || `API mengembalikan status ${upstream.status}.`
-      });
-    }
-
-    const verses = extractVerses(json, parsed);
-    if (!verses.length) {
-      return res.status(404).json({
-        error: `Ayat tidak ditemukan di pasal ${parsed.bookRaw} ${parsed.chapter}.`
-      });
-    }
-
-    const combinedText = verses.map((v) => `${v.verse} ${v.text}`).join(' ');
-    const displayRef = parsed.startVerse !== null
-      ? (parsed.startVerse === parsed.endVerse
-          ? `${parsed.bookRaw} ${parsed.chapter}:${parsed.startVerse}`
-          : `${parsed.bookRaw} ${parsed.chapter}:${Math.min(parsed.startVerse, parsed.endVerse)}-${Math.max(parsed.startVerse, parsed.endVerse)}`)
-      : `${parsed.bookRaw} ${parsed.chapter}`;
-
-    return res.status(200).json({
-      ref: displayRef,
-      translation,
-      isIndo: resolved.isIndo,
-      source: resolved.source,
-      text: combinedText,
-      verses
-    });
+    return res.status(lastFailure?.status || 502).json(
+      lastFailure?.body || { error: 'Gagal mengambil ayat dari API.' }
+    );
   } catch (err) {
     const isTimeout = err?.name === 'AbortError';
     return res.status(isTimeout ? 504 : 502).json({
